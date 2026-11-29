@@ -13,6 +13,7 @@ import {
   token,
   type SExpression,
 } from "../internal/kicad-sexpr.js"
+import { lockKiCadCopperNode } from "./krt-codec.js"
 
 /**
  * Router invariant: geometry neck-down is always available. It may narrow only
@@ -974,7 +975,7 @@ async function lockAddedCopper(inputPath: string, outputPath: string) {
       available.set(signature, count - 1)
       continue
     }
-    if (!findChild(node, "locked")) node.push([token("locked"), token("yes")])
+    lockKiCadCopperNode(node)
     locked += 1
   }
   if (locked) await writeFile(outputPath, `${printSExpression(after)}\n`, "utf8")

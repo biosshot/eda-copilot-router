@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Write `(locked yes)` on fixed KRT tracks and locked fanout copper directly
+  after `(width ...)`, where KiCadRoutingTools reads it. The flag used to
+  follow `(net ...)`, so KRT saw fixed tracks without vias as unlocked and
+  registered their nets as pre-existing rip candidates.
+
 ## 0.3.2 - 2026-09-19
 
 - EasyEDA WASM now skips differential pairs that are already fully connected,

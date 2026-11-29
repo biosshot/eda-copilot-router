@@ -5,11 +5,27 @@ import { join } from "node:path"
 import {
   approximateKiCadArc,
   krtProjectNetOrder,
+  lockKiCadCopperNode,
   readKrtBoard,
   KrtFixedCopperChangedError,
   writeKrtBoard,
 } from "../package-dist/backends/krt-codec.js"
 import { importKiCadRoutingBoard } from "../package-dist/adapters/kicad.js"
+
+// Track pattern of the pinned KiCadRoutingTools 0.22.0 parser
+// (kicad_parser.extract_segments, KiCad 10 named-net variant). KRT treats a
+// segment as locked only when "(locked yes)" is inside this match, i.e. before
+// (layer ...) or before (net ...). A flag placed after (net ...) is ignored.
+const KRT_SEGMENT_PATTERN = /\(segment\s+\(start\s+([\d.-]+)\s+([\d.-]+)\)\s+\(end\s+([\d.-]+)\s+([\d.-]+)\)\s+\(width\s+([\d.-]+)\)\s+(?:\(locked\s+yes\)\s+)?\(layer\s+"([^"]+)"\)\s+(?:\(locked\s+yes\)\s+)?\(net\s+"([^"]*)"\)(?:\s+\(uuid\s+"([^"]+)"\))?/g
+const krtSegments = (source) => [...source.matchAll(KRT_SEGMENT_PATTERN)].map((match) => ({
+  start: `${match[1]} ${match[2]}`,
+  layer: match[6],
+  locked: match[0].includes("(locked yes)"),
+}))
+const sx = (value, quoted = false) => ({ value, quoted })
+const sxPrint = (node) => Array.isArray(node)
+  ? `(${node.map(sxPrint).join(" ")})`
+  : node.quoted ? `"${node.value}"` : node.value
 
 const values = {
   clearanceMm: 0.2, edgeClearanceMm: 0.2, holeToHoleClearanceMm: 0.175,
@@ -163,6 +179,23 @@ try {
     "fixed copper must remain immutable")
   assert.match(source, /\(start 1 17\) \(end 4 17\)[\s\S]*?\(net "N"\)\s+\(uuid/,
     "editable copper must stay unlocked for native KRT recovery")
+  assert.deepEqual(krtSegments(source), [
+    { start: "1 18", layer: "F.Cu", locked: true },
+    { start: "4 18", layer: "F.Cu", locked: true },
+    { start: "1 17", layer: "B.Cu", locked: false },
+  ], "KRT's own segment parser must read fixed tracks as locked and editable tracks as unlocked")
+  const fanoutSegment = [
+    sx("segment"), [sx("start"), sx("1"), sx("2")], [sx("end"), sx("3"), sx("2")], [sx("width"), sx("0.2")],
+    [sx("layer"), sx("F.Cu", true)], [sx("net"), sx("N", true)], [sx("uuid"), sx("00000000-0000-0000-0000-000000000001", true)],
+  ]
+  lockKiCadCopperNode(fanoutSegment)
+  lockKiCadCopperNode(fanoutSegment)
+  assert.deepEqual(krtSegments(sxPrint(fanoutSegment)), [{ start: "1 2", layer: "F.Cu", locked: true }],
+    "locking parsed copper must place the flag where KRT reads it, exactly once")
+  const fanoutVia = [sx("via"), [sx("at"), sx("1"), sx("2")], [sx("size"), sx("0.6")], [sx("net"), sx("N", true)]]
+  lockKiCadCopperNode(fanoutVia)
+  assert.equal(sxPrint(fanoutVia), '(via (at 1 2) (size 0.6) (net "N") (locked yes))',
+    "vias have no width child; KRT reads their lock anywhere in the block")
   assert.match(source, /\(via micro \(at 6 18\)/, "fixed microvias must retain their KiCad marker")
   assert.match(source, /\(via blind \(at 6 17\)/, "editable blind/buried vias must retain their KiCad marker")
   const routedBoard = join(directory, "routed.kicad_pcb")

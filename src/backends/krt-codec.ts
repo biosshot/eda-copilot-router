@@ -19,8 +19,10 @@ import { stackupThicknessMm } from "../core/stackup.js"
 import {
   atom,
   findChild,
+  isSExpressionList,
   listChildren,
   parsePcbSource,
+  token,
   type SExpression,
 } from "../internal/kicad-sexpr.js"
 
@@ -169,10 +171,27 @@ function footprintSource(request: BackendRouteRequest, catalog: LayerCatalog) {
 }
 
 function trackSource(track: RoutedTrack, locked: boolean, catalog: LayerCatalog) {
+  // KiCad writes the track lock between width and layer. KRT's segment parser
+  // recognizes it only before (net ...); a trailing flag is silently ignored,
+  // which would make fixed tracks rip candidates for native recovery.
   return track.points.slice(1).map((end, index) => `(segment
     (start ${xy(track.points[index])}) (end ${xy(end)})
-    (width ${number(track.widthMm)}) (layer ${quote(catalog.kiCadName(track.layer))}) (net ${quote(track.net)})
-    ${locked ? "(locked yes)" : ""} ${uuid()})`).join("\n")
+    (width ${number(track.widthMm)}) ${locked ? "(locked yes) " : ""}(layer ${quote(catalog.kiCadName(track.layer))}) (net ${quote(track.net)})
+    ${uuid()})`).join("\n")
+}
+
+/**
+ * @internal Mark one parsed KiCad segment, arc or via as locked. Tracks get
+ * the flag directly after (width ...), KiCad's own order and the only place
+ * besides before (net ...) where KRT's segment and arc parsers read it.
+ */
+export function lockKiCadCopperNode(node: SExpression[]) {
+  if (findChild(node, "locked")) return node
+  const flag: SExpression[] = [token("locked"), token("yes")]
+  const width = node.findIndex((item) => isSExpressionList(item) && atom(item[0]) === "width")
+  if (width >= 0) node.splice(width + 1, 0, flag)
+  else node.push(flag)
+  return node
 }
 
 function viaSource(via: RoutedVia, locked: boolean, catalog: LayerCatalog) {
