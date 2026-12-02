@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url"
 import {
   bundledEasyEdaWasmAssets,
   createEasyEdaWasmBackend,
+  createEasyEdaWasmWorkerEngine,
 } from "../package-dist/backends/easyeda-wasm.js"
 import { resolveRoutePlan } from "../package-dist/core/index.js"
 import { compileRoutingDsl } from "../package-dist/intent/index.js"
@@ -150,6 +151,86 @@ const inheritedModuleMode = spawnSync(process.execPath, [
 ], { encoding: "utf8", maxBuffer: 10 * 1024 * 1024 })
 assert.equal(inheritedModuleMode.status, 0,
   `bundled worker must not inherit --input-type=module:\n${inheritedModuleMode.stderr}\n${inheritedModuleMode.stdout}`)
+
+// A bare NPTH tooling hole: 0.2 mm copper dot, 1.152 mm drill, on the straight
+// path of net A. The drill must be an all-layer obstacle with the net clearance.
+const npthBoard = {
+  ...board,
+  nets: [{ name: "A" }],
+  components: [],
+  pads: [
+    ...[3, 17].map((x, index) => ({
+      id: `J${index}:1`, component: `J${index}`, number: "1", net: "A",
+      at: { x, y: 5 }, rotationDeg: 0, layers: ["TOP"], shape: { kind: "circle", diameterMm: 1 },
+    })),
+    {
+      id: "H1:1", component: "H1", number: "TOOL", at: { x: 10, y: 5 }, rotationDeg: 0,
+      layers: ["TOP", "BOTTOM"], shape: { kind: "circle", diameterMm: 0.2 },
+      hole: { shape: "round", diameterMm: 1.152, plated: false },
+    },
+  ],
+  copper: { fixed: emptyCopper, editable: emptyCopper },
+}
+npthBoard.components = npthBoard.pads.map((pad) => ({
+  designator: pad.component, at: pad.at, rotationDeg: 0, side: "top",
+}))
+const npthRequest = {
+  board: npthBoard, program: baseProgram, rules: npthBoard.rules,
+  plan: resolveRoutePlan(npthBoard, baseProgram, npthBoard.rules),
+  signal: AbortSignal.timeout(15000),
+}
+const holeRadius = 1.152 / 2
+const distanceToSegment = (point, start, end) => {
+  const dx = end.x - start.x
+  const dy = end.y - start.y
+  const t = Math.max(0, Math.min(1, ((point.x - start.x) * dx + (point.y - start.y) * dy) / (dx * dx + dy * dy || 1)))
+  return Math.hypot(point.x - start.x - t * dx, point.y - start.y - t * dy)
+}
+
+let npthInput
+await createEasyEdaWasmBackend({
+  async engine(input) {
+    npthInput = input
+    return { progress: 1, routabitity: 1, traces: [], vias: [] }
+  },
+}).route(npthRequest)
+// Board centre (10, 5) is the router origin, so the drill is centred at [0, 0].
+const holeRegions = npthInput.prohibitedRegions.filter((region) => (
+  region.path.every((point) => Math.hypot(point[0], point[1]) >= holeRadius - 1e-9)
+  && region.path.every((point) => Math.hypot(point[0], point[1]) <= holeRadius * 1.01)
+))
+assert.equal(holeRegions.length, 1, "an NPTH drill must reach the worker as a prohibited region")
+assert.deepEqual(holeRegions[0].layers, [1, 2], "an NPTH drill blocks every copper layer")
+// A plated or absent drill adds nothing beyond the pad copper region; an NPTH
+// pad on a routed net stays reachable for that net.
+for (const [change, regions] of [
+  [{ hole: { shape: "round", diameterMm: 1.152, plated: true } }, 1],
+  [{ hole: undefined }, 1],
+  [{ net: "A" }, 0],
+]) {
+  const other = structuredClone(npthBoard)
+  Object.assign(other.pads[2], change)
+  let otherInput
+  await createEasyEdaWasmBackend({
+    async engine(input) {
+      otherInput = input
+      return { progress: 1, routabitity: 1, traces: [], vias: [] }
+    },
+  }).route({ ...npthRequest, board: other, plan: resolveRoutePlan(other, baseProgram, other.rules) })
+  assert.equal(otherInput.prohibitedRegions.length, regions, JSON.stringify(change))
+}
+
+const npthRoute = await createEasyEdaWasmBackend({
+  engine: createEasyEdaWasmWorkerEngine(bundledEasyEdaWasmAssets()),
+}).route(npthRequest)
+assert.equal(npthRoute.status, "complete", JSON.stringify(npthRoute.diagnostics))
+const npthTracks = npthRoute.copper.tracks.filter((track) => track.net === "A")
+assert.ok(npthTracks.length, "net A must be routed")
+for (const track of npthTracks) for (let index = 1; index < track.points.length; index += 1) {
+  const distance = distanceToSegment(npthBoard.pads[2].at, track.points[index - 1], track.points[index])
+  assert.ok(distance >= holeRadius + values.clearanceMm + track.widthMm / 2 - 1e-6,
+    `track centre line ${distance.toFixed(3)} mm from the NPTH drill centre`)
+}
 
 console.log("EasyEDA WASM backend contract: ok")
 

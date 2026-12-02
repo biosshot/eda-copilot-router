@@ -1,4 +1,5 @@
 import { routingLayerNames } from "../core/layers.js"
+import { padHoleGeometry } from "../core/pad-hole.js"
 import { validateRoutingCopper } from "../core/validation.js"
 import { existsSync } from "node:fs"
 import { createRequire } from "node:module"
@@ -198,6 +199,25 @@ function padRing(pad: RoutingPad): PointMm[] {
     const placed = rotate(point, pad.rotationDeg)
     return { x: placed.x, y: -placed.y }
   })
+}
+
+/**
+ * Board-frame outline of a pad drill (round or slot). Arc vertices sit just
+ * outside the drill so the polygon never cuts into it.
+ */
+function holeRing(pad: RoutingPad): PointMm[] {
+  const hole = padHoleGeometry(pad)
+  if (!hole) return []
+  const steps = 12
+  const radius = hole.radiusMm / Math.cos(Math.PI / (2 * steps))
+  const arc = (center: PointMm, from: number, count: number) => Array.from({ length: count }, (_, index) => {
+    const angle = from + Math.PI * index / steps
+    return { x: center.x + Math.cos(angle) * radius, y: center.y + Math.sin(angle) * radius }
+  })
+  const angle = Math.atan2(hole.end.y - hole.start.y, hole.end.x - hole.start.x)
+  return Math.hypot(hole.end.x - hole.start.x, hole.end.y - hole.start.y) > 1e-9
+    ? [...arc(hole.end, angle - Math.PI / 2, steps + 1), ...arc(hole.start, angle + Math.PI / 2, steps + 1)]
+    : arc(hole.start, 0, 2 * steps)
 }
 
 function valuesFor(board: RoutingBoard, net: string): RoutingRuleValues {
@@ -563,6 +583,14 @@ function boardToRouterInput(
         const path = closed(padRing(pad).map((point) => [origin[0] + point.x, origin[1] + point.y]))
         return [{ path, layers: padLayers }]
       }),
+      // An NPTH drill is an obstacle on every copper layer (KRT: np_thru_hole
+      // on *.Cu) and may be wider than its pad copper, e.g. a bare tooling
+      // hole. A pad on a routed net stays a reachable target, as above.
+      ...board.pads.filter((pad) => pad.hole && !pad.hole.plated
+        && (!pad.net || !routeNets.includes(pad.net))).map((pad) => ({
+        path: closed(holeRing(pad).map((point) => toRouter(point, transform))),
+        layers: layers.allIds,
+      })),
     ],
   }
   return { input, transform, layers, routeNets }

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- EasyEDA WASM now keeps routes clear of NPTH pad drills. Each non-plated
+  `RoutingPad.hole` outside the routed nets becomes an all-layer prohibited
+  region, so a track keeps the net clearance from a bare tooling hole whose
+  drill is wider than its pad copper. KRT already receives these pads as
+  `np_thru_hole` drills.
+
 ## 0.3.2 - 2026-09-19
 
 - EasyEDA WASM now skips differential pairs that are already fully connected,
