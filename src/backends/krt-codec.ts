@@ -106,6 +106,36 @@ function localHoleOffset(pad: RoutingPad, component: BackendRouteRequest["board"
     : pad.hole.offset
 }
 
+function slotTurn(pad: RoutingPad) {
+  const turn = (((pad.hole?.rotationDeg ?? 0) % 180) + 180) % 180
+  if (turn < 1e-6 || 180 - turn < 1e-6) return "along" as const
+  return Math.abs(turn - 90) < 1e-6 ? "across" as const : "other" as const
+}
+
+/** Slot drills that `(drill oval W H)` cannot orient: neither along nor across their pad. */
+export function krtUnorientableSlotPads(pads: readonly RoutingPad[]) {
+  return pads.filter((pad) => pad.hole?.shape === "slot" && (pad.hole.slotLengthMm ?? 0) > 0
+    && slotTurn(pad) === "other")
+}
+
+/**
+ * KiCad drills turn with their pad: W of `(drill oval W H)` lies on the pad x
+ * axis. A slot turned a quarter swaps W and H. A drill cannot take any other
+ * angle, so such a slot is written as a round drill of its overall length,
+ * which covers it at every angle (see krtUnorientableSlotPads).
+ */
+function drillSource(pad: RoutingPad, offset: PointMm | undefined) {
+  const hole = pad.hole!
+  const suffix = offset ? ` (offset ${xy(offset)})` : ""
+  if (hole.shape !== "slot") return `(drill ${number(hole.diameterMm)}${suffix})`
+  const length = number(hole.diameterMm + (hole.slotLengthMm ?? 0))
+  const width = number(hole.diameterMm)
+  const turn = slotTurn(pad)
+  if (turn === "along") return `(drill oval ${length} ${width}${suffix})`
+  if (turn === "across") return `(drill oval ${width} ${length}${suffix})`
+  return `(drill ${length}${suffix})`
+}
+
 function padSource(
   pad: RoutingPad,
   component: BackendRouteRequest["board"]["components"][number],
@@ -122,11 +152,7 @@ function padSource(
   // axis-aligned to KRT (and could make adjacent pads overlap as obstacles).
   const fileRotation = pad.rotationDeg
   const holeOffset = localHoleOffset(pad, component)
-  const hole = pad.hole
-    ? pad.hole.shape === "slot"
-      ? `(drill oval ${number(pad.hole.diameterMm + (pad.hole.slotLengthMm ?? 0))} ${number(pad.hole.diameterMm)}${holeOffset ? ` (offset ${xy(holeOffset)})` : ""})`
-      : `(drill ${number(pad.hole.diameterMm)}${holeOffset ? ` (offset ${xy(holeOffset)})` : ""})`
-    : ""
+  const hole = pad.hole ? drillSource(pad, holeOffset) : ""
   const roundrect = pad.shape.kind === "round-rect"
     ? `(roundrect_rratio ${number(Math.min(0.5, pad.shape.cornerRadiusMm / Math.max(0.001, Math.min(size.width, size.height))))})`
     : ""

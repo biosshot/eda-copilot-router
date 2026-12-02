@@ -1,10 +1,11 @@
 import assert from "node:assert/strict"
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
   approximateKiCadArc,
   krtProjectNetOrder,
+  krtUnorientableSlotPads,
   readKrtBoard,
   KrtFixedCopperChangedError,
   writeKrtBoard,
@@ -197,6 +198,34 @@ try {
   const points = approximateKiCadArc({ x: 1, y: 0 }, { x: 0, y: 1 }, { x: -1, y: 0 }, 0.01)
   assert.ok(points.length > 3)
   assert.ok(points.some((point) => Math.hypot(point.x, point.y - 1) < 0.02), "arc approximation must pass through the selected sweep")
+
+  // KiCad drills turn with their pad. A vertical slot (rotationDeg 90) in a
+  // 1 x 2 mm vertical oval pad must stay inside the copper, and survive a
+  // KiCad round trip; an angle a drill cannot take is covered by a round drill.
+  const slotBoard = structuredClone(board)
+  slotBoard.copper = { fixed: { tracks: [], vias: [], zones: [] }, editable: { tracks: [], vias: [], zones: [] } }
+  slotBoard.pads = [45, 90, -90, 270].map((rotationDeg, index) => ({
+    component: "J1", number: String(index + 1), net: "N", at: { x: 3 + index * 3, y: 8 }, rotationDeg: 0,
+    layers: ["TOP", "INNER_1", "INNER_2", "BOTTOM"], shape: { kind: "oval", widthMm: 1, heightMm: 2 },
+    hole: { shape: "slot", diameterMm: 0.5, slotLengthMm: 0.8, rotationDeg, plated: true },
+  }))
+  const slotDirectory = join(directory, "slot")
+  await mkdir(slotDirectory)
+  const { inputBoard: slotBoardPath } = await writeKrtBoard({ board: slotBoard, rules: slotBoard.rules }, slotDirectory)
+  const slotSource = await readFile(slotBoardPath, "utf8")
+  for (const number of ["2", "3", "4"]) {
+    const pad = slotSource.match(new RegExp(`\\(pad "${number}"[\\s\\S]*?\\(size ([\\d.]+) ([\\d.]+)\\)[\\s\\S]*?\\(drill oval ([\\d.]+) ([\\d.]+)\\)`))
+    assert.ok(pad, `pad ${number} must keep an oval drill`)
+    const [, width, height, drillWidth, drillHeight] = pad.map(Number)
+    assert.ok(drillWidth <= width && drillHeight <= height,
+      `a vertical slot must not produce a drill wider than its copper: size ${width} x ${height}, drill ${drillWidth} x ${drillHeight}`)
+  }
+  assert.match(slotSource, /\(pad "1"[\s\S]*?\(drill 1\.3\)/, "a 45 degree slot becomes a round drill covering its length")
+  assert.deepEqual(krtUnorientableSlotPads(slotBoard.pads).map((pad) => pad.number), ["1"],
+    "only the 45 degree slot is reported as rounded")
+  const slotRoundTrip = await importKiCadRoutingBoard(slotBoardPath)
+  assert.deepEqual(slotRoundTrip.board.pads.find((pad) => pad.number === "2").hole,
+    { shape: "slot", diameterMm: 0.5, slotLengthMm: 0.8, rotationDeg: 90, plated: true })
   console.log("KRT codec contract: ok")
 } finally {
   await rm(directory, { recursive: true, force: true })

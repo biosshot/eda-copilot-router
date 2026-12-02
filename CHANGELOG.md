@@ -7,6 +7,12 @@
   region, so a track keeps the net clearance from a bare tooling hole whose
   drill is wider than its pad copper. KRT already receives these pads as
   `np_thru_hole` drills.
+- KRT now writes a slot turned a quarter relative to its pad as
+  `(drill oval W H)` with the axes swapped; it was written along the pad axis,
+  so a vertical slot in a vertical oval pad stuck out of the copper. A slot at
+  any other angle, which a KiCad drill cannot take, becomes a round drill of
+  the slot length with a `KRT_SLOT_DRILL_ROUNDED` warning. The KiCad adapter
+  imports a taller-than-wide oval drill as a slot with `rotationDeg: 90`.
 
 ## 0.3.2 - 2026-09-19
 

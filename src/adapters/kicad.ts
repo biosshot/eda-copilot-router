@@ -153,6 +153,8 @@ function padHole(node: SExpression[]) {
     shape: oval ? "slot" as const : "round" as const,
     diameterMm,
     ...(oval ? { slotLengthMm: Math.max(first, second) - diameterMm } : {}),
+    // A taller-than-wide oval drill is a slot across the pad x axis.
+    ...(oval && second > first ? { rotationDeg: 90 } : {}),
     ...(offset && (offset.x !== 0 || offset.y !== 0) ? { offset } : {}),
     plated: atom(node[2]) !== "np_thru_hole",
   }
