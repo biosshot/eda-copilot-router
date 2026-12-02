@@ -71,7 +71,10 @@ try {
   assert.equal(vppRules?.clearanceMm, 0.4, "fnmatch character classes must match KiCad/KRT patterns")
   assert.deepEqual(imported.board.layers.map((layer) => layer.name), ["TOP", "INNER_1", "INNER_2", "BOTTOM"])
   assert.equal(imported.board.pads[0].hole.plated, false)
-  assert.deepEqual(imported.board.pads[0].hole.offset, { x: 0.1, y: -0.1 })
+  // KiCad's (at) is the drill and (offset) shifts the copper; RoutingPad.at is
+  // the copper centre and hole.offset the drill from it.
+  assert.deepEqual(imported.board.pads[0].at, { x: 5.1, y: 4.9 })
+  assert.deepEqual(imported.board.pads[0].hole.offset, { x: -0.1, y: 0.1 })
   assert.equal(imported.board.pads[1].hole.slotLengthMm, 0.8)
   const rotatedPad = imported.board.pads.find((pad) => pad.component === "U2")
   assert.deepEqual(rotatedPad.at, { x: 12, y: 3 })

@@ -13,6 +13,13 @@
   any other angle, which a KiCad drill cannot take, becomes a round drill of
   the slot length with a `KRT_SLOT_DRILL_ROUNDED` warning. The KiCad adapter
   imports a taller-than-wide oval drill as a slot with `rotationDeg: 90`.
+- KRT now places offset drills where `padHoleGeometry` puts them. KiCad and
+  KRT read a pad's `(at)` as the drill and `(drill (offset))` as the copper
+  shift, but the codec wrote the copper centre and the hole offset, so KRT
+  saw the drill at the copper centre and the copper moved away from it. The
+  codec now anchors such a pad at its drill and writes the copper shift; the
+  KiCad adapter converts the other way, on both board sides, so a round trip
+  is exact.
 
 ## 0.3.2 - 2026-09-19
 

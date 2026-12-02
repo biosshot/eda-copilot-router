@@ -738,18 +738,25 @@ export async function importKiCadRoutingBoard(path: string, options: KiCadRouter
         const localAt = findChild(pad, "at"); const net = nodeNet(root, pad)
         if (net) nets.add(net)
         const hole = padHole(pad)
-        const portableHole = hole?.offset && bottom
-          ? { ...hole, offset: { x: -hole.offset.x, y: hole.offset.y } }
+        const anchor = placedPoint(pointAt(localAt), origin, footprintRotation)
+        const rotationDeg = numberAt(localAt, 3)
+        // KiCad's pad position is the drill and (drill (offset)) shifts the
+        // copper by the negated pad angle. RoutingPad.at is the copper centre
+        // and hole.offset the drill from it, rotated by rotationDeg.
+        const copperShift = hole?.offset ? rotate(hole.offset, -rotationDeg) : undefined
+        const copper = copperShift ? { x: anchor.x + copperShift.x, y: anchor.y + copperShift.y } : anchor
+        const routingHole = hole && copperShift
+          ? { ...hole, offset: rotate({ x: -copperShift.x, y: -copperShift.y }, -rotationDeg) }
           : hole
         pads.push({
           id: `${childText(pad, "uuid") ?? childText(pad, "tstamp") ?? `${designator}:${padIndex}`}:${componentIndex}:${padIndex}`,
           component: designator, number: atom(pad[1]) ?? String(padIndex + 1), ...(net ? { net } : {}),
-          at: placedPoint(pointAt(localAt), origin, footprintRotation),
+          at: copper,
           // KiCad's pad angle is already absolute in the board frame; only
           // the pad x/y coordinates are footprint-local.
-          rotationDeg: numberAt(localAt, 3),
+          rotationDeg,
           layers: nodeLayers(pad, layerNames, footprintLayer), shape: padShape(pad, diagnostics, `pads.${designator}.${padIndex}`),
-          ...(portableHole ? { hole: portableHole } : {}),
+          ...(routingHole ? { hole: routingHole } : {}),
         })
       }
     }

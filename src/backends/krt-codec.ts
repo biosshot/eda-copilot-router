@@ -97,13 +97,20 @@ function padLayers(pad: RoutingPad, through: boolean, catalog: LayerCatalog) {
   return [...copper, quote(`${side}.Mask`), quote(`${side}.Paste`)].join(" ")
 }
 
-function localHoleOffset(pad: RoutingPad, component: BackendRouteRequest["board"]["components"][number]) {
-  if (!pad.hole?.offset) return undefined
-  // Hole offsets are expressed in the pad-local frame by both RoutingBoard and
-  // KiCad. Mirroring a bottom footprint is already handled by the footprint.
-  return component.side === "bottom"
-    ? { x: -pad.hole.offset.x, y: pad.hole.offset.y }
-    : pad.hole.offset
+/**
+ * A KiCad pad's `(at)` is its drill, and `(drill (offset))` shifts the copper
+ * in the pad frame: pcbnew and KRT rotate it by the negated pad angle, as for
+ * footprint-local points (the same frame on both sides). RoutingPad.at is the
+ * copper centre and the drill sits at at + rotate(hole.offset, rotationDeg)
+ * (padHoleGeometry), so an offset pad is anchored at its drill.
+ */
+function kiCadPadAnchor(pad: RoutingPad) {
+  if (!pad.hole?.offset) return { at: pad.at, copperShift: undefined }
+  const drill = rotate(pad.hole.offset, pad.rotationDeg)
+  return {
+    at: { x: pad.at.x + drill.x, y: pad.at.y + drill.y },
+    copperShift: rotate({ x: -drill.x, y: -drill.y }, pad.rotationDeg),
+  }
 }
 
 function slotTurn(pad: RoutingPad) {
@@ -141,7 +148,8 @@ function padSource(
   component: BackendRouteRequest["board"]["components"][number],
   catalog: LayerCatalog,
 ) {
-  const position = localPadPoint(pad, component)
+  const anchor = kiCadPadAnchor(pad)
+  const position = localPadPoint({ ...pad, at: anchor.at }, component)
   const through = Boolean(pad.hole)
   const type = pad.hole ? pad.hole.plated ? "thru_hole" : "np_thru_hole" : "smd"
   const size = padSize(pad)
@@ -151,8 +159,7 @@ function padSource(
   // rotation here made every pad on a rotated portable footprint appear
   // axis-aligned to KRT (and could make adjacent pads overlap as obstacles).
   const fileRotation = pad.rotationDeg
-  const holeOffset = localHoleOffset(pad, component)
-  const hole = pad.hole ? drillSource(pad, holeOffset) : ""
+  const hole = pad.hole ? drillSource(pad, anchor.copperShift) : ""
   const roundrect = pad.shape.kind === "round-rect"
     ? `(roundrect_rratio ${number(Math.min(0.5, pad.shape.cornerRadiusMm / Math.max(0.001, Math.min(size.width, size.height))))})`
     : ""
