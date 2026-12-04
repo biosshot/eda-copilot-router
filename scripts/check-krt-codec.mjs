@@ -1,10 +1,11 @@
 import assert from "node:assert/strict"
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
   approximateKiCadArc,
   krtProjectNetOrder,
+  krtUnorientableSlotPads,
   readKrtBoard,
   KrtFixedCopperChangedError,
   writeKrtBoard,
@@ -135,7 +136,8 @@ try {
   assert.match(source, /\(layer "F\.Mask" \(type "Top Solder Mask"\) \(thickness 0\.01\) \(epsilon_r 3\.3\)\)/)
   assert.match(source, /\(layer "B\.Mask" \(type "Bottom Solder Mask"\) \(thickness 0\.01\) \(epsilon_r 3\.3\)\)/)
   assert.match(source, /\(0 "F\.Cu" signal\)[\s\S]*\(4 "In1\.Cu" signal\)[\s\S]*\(6 "In2\.Cu" signal\)[\s\S]*\(2 "B\.Cu" signal\)/)
-  assert.match(source, /\(pad "" np_thru_hole circle[\s\S]*\(drill 0\.5 \(offset 0\.1 -0\.1\)\)/)
+  assert.match(source, /\(pad "" np_thru_hole circle\s+\(at 0\.1 -0\.1 0\)[\s\S]*?\(drill 0\.5 \(offset -0\.1 0\.1\)\)/,
+    "a KiCad pad sits on its drill; the offset shifts the copper back to RoutingPad.at")
   assert.match(source, /\(drill oval 1\.3 0\.5\)/)
   assert.match(source, /\(property "Reference" "U2"[\s\S]*?\(pad "1" smd rect[\s\S]*?\(at 2 0 90\)/)
   assert.match(source, /\(property "Reference" "B1"[\s\S]*?\(pad "1" smd rect[\s\S]*?\(layers "B\.Cu" "B\.Mask" "B\.Paste"\)/)
@@ -197,6 +199,81 @@ try {
   const points = approximateKiCadArc({ x: 1, y: 0 }, { x: 0, y: 1 }, { x: -1, y: 0 }, 0.01)
   assert.ok(points.length > 3)
   assert.ok(points.some((point) => Math.hypot(point.x, point.y - 1) < 0.02), "arc approximation must pass through the selected sweep")
+
+  // KiCad drills turn with their pad. A vertical slot (rotationDeg 90) in a
+  // 1 x 2 mm vertical oval pad must stay inside the copper, and survive a
+  // KiCad round trip; an angle a drill cannot take is covered by a round drill.
+  const slotBoard = structuredClone(board)
+  slotBoard.copper = { fixed: { tracks: [], vias: [], zones: [] }, editable: { tracks: [], vias: [], zones: [] } }
+  slotBoard.pads = [45, 90, -90, 270].map((rotationDeg, index) => ({
+    component: "J1", number: String(index + 1), net: "N", at: { x: 3 + index * 3, y: 8 }, rotationDeg: 0,
+    layers: ["TOP", "INNER_1", "INNER_2", "BOTTOM"], shape: { kind: "oval", widthMm: 1, heightMm: 2 },
+    hole: { shape: "slot", diameterMm: 0.5, slotLengthMm: 0.8, rotationDeg, plated: true },
+  }))
+  const slotDirectory = join(directory, "slot")
+  await mkdir(slotDirectory)
+  const { inputBoard: slotBoardPath } = await writeKrtBoard({ board: slotBoard, rules: slotBoard.rules }, slotDirectory)
+  const slotSource = await readFile(slotBoardPath, "utf8")
+  for (const number of ["2", "3", "4"]) {
+    const pad = slotSource.match(new RegExp(`\\(pad "${number}"[\\s\\S]*?\\(size ([\\d.]+) ([\\d.]+)\\)[\\s\\S]*?\\(drill oval ([\\d.]+) ([\\d.]+)\\)`))
+    assert.ok(pad, `pad ${number} must keep an oval drill`)
+    const [, width, height, drillWidth, drillHeight] = pad.map(Number)
+    assert.ok(drillWidth <= width && drillHeight <= height,
+      `a vertical slot must not produce a drill wider than its copper: size ${width} x ${height}, drill ${drillWidth} x ${drillHeight}`)
+  }
+  assert.match(slotSource, /\(pad "1"[\s\S]*?\(drill 1\.3\)/, "a 45 degree slot becomes a round drill covering its length")
+  assert.deepEqual(krtUnorientableSlotPads(slotBoard.pads).map((pad) => pad.number), ["1"],
+    "only the 45 degree slot is reported as rounded")
+  const slotRoundTrip = await importKiCadRoutingBoard(slotBoardPath)
+  assert.deepEqual(slotRoundTrip.board.pads.find((pad) => pad.number === "2").hole,
+    { shape: "slot", diameterMm: 0.5, slotLengthMm: 0.8, rotationDeg: 90, plated: true })
+
+  // Offset drills: KiCad and KRT read the pad (at) as the drill and rotate
+  // (drill (offset)) by the negated pad angle to place the copper (KRT
+  // kicad_parser.py #324/#325), on both board sides. Through the codec, drill
+  // and copper must stay where padHoleGeometry and RoutingPad.at put them, and
+  // a KiCad round trip must return the same pad.
+  const offsetBoard = structuredClone(slotBoard)
+  offsetBoard.components = [
+    { designator: "C1", at: { x: 10, y: 10 }, rotationDeg: 90, side: "top" },
+    { designator: "C2", at: { x: 20, y: 10 }, rotationDeg: 30, side: "bottom" },
+  ]
+  offsetBoard.pads = [
+    { component: "C1", number: "1", net: "N", at: { x: 12, y: 10 }, rotationDeg: 90,
+      layers: ["TOP", "INNER_1", "INNER_2", "BOTTOM"], shape: { kind: "circle", diameterMm: 1.6 },
+      hole: { shape: "round", diameterMm: 0.8, offset: { x: 0.3, y: 0.1 }, plated: true } },
+    { component: "C2", number: "1", net: "N", at: { x: 21, y: 11 }, rotationDeg: 30,
+      layers: ["TOP", "INNER_1", "INNER_2", "BOTTOM"], shape: { kind: "rect", widthMm: 2, heightMm: 1.4 },
+      hole: { shape: "round", diameterMm: 0.6, offset: { x: -0.2, y: 0.25 }, plated: false } },
+  ]
+  const offsetDirectory = join(directory, "offset")
+  await mkdir(offsetDirectory)
+  const { inputBoard: offsetBoardPath } = await writeKrtBoard({ board: offsetBoard, rules: offsetBoard.rules }, offsetDirectory)
+  const offsetSource = await readFile(offsetBoardPath, "utf8")
+  const turn = (point, degrees) => {
+    const radians = degrees * Math.PI / 180
+    return { x: point.x * Math.cos(radians) - point.y * Math.sin(radians), y: point.x * Math.sin(radians) + point.y * Math.cos(radians) }
+  }
+  const near = (left, right) => Math.hypot(left.x - right.x, left.y - right.y) < 1e-5
+  for (const pad of offsetBoard.pads) {
+    const footprint = offsetSource.match(new RegExp(`\\(at ([-\\d.]+) ([-\\d.]+) ([-\\d.]+)\\)\\s+\\(property "Reference" "${pad.component}"[\\s\\S]*?\\(pad "1" \\w+ \\w+\\s+\\(at ([-\\d.]+) ([-\\d.]+) ([-\\d.]+)\\)[\\s\\S]*?\\(drill [\\d.]+(?: \\(offset ([-\\d.]+) ([-\\d.]+)\\))?\\)`))
+    assert.ok(footprint, `${pad.component} pad must be written`)
+    const [fx, fy, fa, lx, ly, pa, ox = 0, oy = 0] = footprint.slice(1).map(Number)
+    const local = turn({ x: lx, y: ly }, -fa)
+    const drill = { x: fx + local.x, y: fy + local.y }
+    const shift = turn({ x: ox, y: oy }, -pa)
+    const copper = { x: drill.x + shift.x, y: drill.y + shift.y }
+    const expectedDrill = turn(pad.hole.offset, pad.rotationDeg)
+    assert.ok(near(drill, { x: pad.at.x + expectedDrill.x, y: pad.at.y + expectedDrill.y }),
+      `${pad.component}: KRT must read the drill where padHoleGeometry puts it, got ${JSON.stringify(drill)}`)
+    assert.ok(near(copper, pad.at), `${pad.component}: KRT must read the copper at RoutingPad.at, got ${JSON.stringify(copper)}`)
+  }
+  const offsetRoundTrip = await importKiCadRoutingBoard(offsetBoardPath)
+  for (const pad of offsetBoard.pads) {
+    const imported = offsetRoundTrip.board.pads.find((item) => item.component === pad.component)
+    assert.ok(near(imported.at, pad.at) && near(imported.hole.offset, pad.hole.offset),
+      `${pad.component}: KiCad round trip must keep copper and drill, got ${JSON.stringify([imported.at, imported.hole.offset])}`)
+  }
   console.log("KRT codec contract: ok")
 } finally {
   await rm(directory, { recursive: true, force: true })

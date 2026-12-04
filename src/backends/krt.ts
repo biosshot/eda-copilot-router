@@ -37,6 +37,7 @@ import {
 import {
   KrtFixedCopperChangedError,
   krtProjectNetOrder,
+  krtUnorientableSlotPads,
   readKrtBoard,
   subtractKrtCopper,
   writeKrtBoard,
@@ -1648,6 +1649,12 @@ function createKrtWorkflowBackend(
       }
       if (request.board.layers.length > 32) diagnostics.push(diagnostic(
         "KRT_LAYER_LIMIT", "error", "KRT supports at most 32 copper layers.",
+      ))
+      const unorientableSlots = krtUnorientableSlotPads(request.board.pads)
+      if (unorientableSlots.length) diagnostics.push(diagnostic(
+        "KRT_SLOT_DRILL_ROUNDED", "warning",
+        `${unorientableSlots.length} slot drill(s) at an angle KiCad cannot give a drill are routed around as round drills of the slot length.`,
+        { pads: unorientableSlots.slice(0, 16).map((pad) => pad.id ?? `${pad.component}.${pad.number}`) },
       ))
       const routeScope = routableScopeNets(request)
       for (const net of routeScope) if (ruleFor(request, net).allowedLayers?.length === 0) diagnostics.push(diagnostic("KRT_NO_ROUTING_LAYERS", "error", `${net} has no enabled routing layers.`))

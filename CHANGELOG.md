@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- EasyEDA WASM now keeps routes clear of NPTH pad drills. Each non-plated
+  `RoutingPad.hole` outside the routed nets becomes an all-layer prohibited
+  region, so a track keeps the net clearance from a bare tooling hole whose
+  drill is wider than its pad copper. KRT already receives these pads as
+  `np_thru_hole` drills.
+- KRT now writes a slot turned a quarter relative to its pad as
+  `(drill oval W H)` with the axes swapped; it was written along the pad axis,
+  so a vertical slot in a vertical oval pad stuck out of the copper. A slot at
+  any other angle, which a KiCad drill cannot take, becomes a round drill of
+  the slot length with a `KRT_SLOT_DRILL_ROUNDED` warning. The KiCad adapter
+  imports a taller-than-wide oval drill as a slot with `rotationDeg: 90`.
+- KRT now places offset drills where `padHoleGeometry` puts them. KiCad and
+  KRT read a pad's `(at)` as the drill and `(drill (offset))` as the copper
+  shift, but the codec wrote the copper centre and the hole offset, so KRT
+  saw the drill at the copper centre and the copper moved away from it. The
+  codec now anchors such a pad at its drill and writes the copper shift; the
+  KiCad adapter converts the other way, on both board sides, so a round trip
+  is exact.
+
 ## 0.3.2 - 2026-09-19
 
 - EasyEDA WASM now skips differential pairs that are already fully connected,
